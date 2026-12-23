@@ -5,6 +5,7 @@
   generate  writer + extractor with Qwen, rule-based check (GPU); --split dev (tune), val, all  -> results*.jsonl
   gate-sheet / gate  blind explanation-level hand labels on val; `all` is blocked until the gate passes
   report    per-group summary and the hand-label sheet                                       -> summary.json, hand_labels.csv
+  pair-sheet / pair-score  blind sheet: same paths, strict vs plain writer prompt; human rate per prompt
   score     checker precision/recall against a filled hand-label sheet                       -> checker_scores.json
 """
 from __future__ import annotations
@@ -27,7 +28,7 @@ sys.path[:0] = [str(REPO / "src"), str(REPO / "src" / "UPGPR")]
 import m5_metrics as mm  # noqa: E402
 import m5_paths as mp  # noqa: E402
 import spike_b_posthoc as sb  # noqa: E402
-from llm_explain import core, prompts, report  # noqa: E402
+from llm_explain import core, pairs, prompts, prompts_plain, report  # noqa: E402
 
 QUOTAS = {"co_learner": 100, "concept": 100, "teacher": 25, "school": 25}
 # docs/m5/S0_PATH_TYPES.md, control arm, seed 23, selector S0
@@ -173,9 +174,9 @@ def cmd_sample(a):
 
 
 # ------------------------------------------------------------------ generate
-def process(ex, chat):
+def process(ex, chat, writer=prompts.writer):
     f = ex["facts"]
-    text = chat(prompts.writer(f), 300)
+    text = chat(writer(f), 300)
     raw = chat(prompts.extractor(text), 600)
     claims = core.parse_claims(raw)
     if claims is not None:
@@ -231,12 +232,17 @@ def cmd_generate(a):
         dev, val = report.split_ids(examples)
         keep = set(dev if a.split == "dev" else val)
         examples = [e for e in examples if e["example_id"] in keep]
+    if a.prompt == "plain" and a.split != "all":
+        raise ValueError("--prompt plain is only for --split all (same paths as the strict run)")
+    writer = prompts_plain.writer if a.prompt == "plain" else prompts.writer
     suffix = "" if a.split == "all" else "_" + a.split
+    if a.prompt == "plain":
+        suffix = "_plain"
     dest = os.path.join(a.out, f"results{suffix}.jsonl")
     meta_path = os.path.join(a.out, f"meta_generate{suffix}.json")
     if a.split == "all":
         a.revision = require_gate(a.out, fingerprint(a.out))["revision"]
-    fixed = {"writer_prompt_template": prompts.writer(
+    fixed = {"writer_prompt_template": writer(
         {"entities": [{"code": "L1", "name": "<learner>"}, {"code": "C1", "name": "<course>"}],
          "triples": [("L1", "enrolled_in", "C1")], "target": "L1", "final": "C1"}),
         "extractor_prompt": prompts.EXTRACT, "sample_sha256": sha256(os.path.join(a.out, "sample.jsonl")),
@@ -255,7 +261,7 @@ def cmd_generate(a):
     dump({**info, **fixed}, meta_path)
     with open(dest, "a", encoding="utf-8") as f:
         for n, ex in enumerate((e for e in examples if e["example_id"] not in done), 1):
-            r = process(ex, chat)
+            r = process(ex, chat, writer)
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
             f.flush()
             if a.split == "dev":  # val output is not printed: it is hand-labeled blind
@@ -323,6 +329,35 @@ def cmd_report(a):
     print("wrote", sheet)
 
 
+def cmd_pair_sheet(a):
+    """Blind sheet: 20 paths x (strict, plain) = 40 explanations, shuffled, no prompt name. Never overwritten."""
+    strict = read_jsonl(os.path.join(a.out, "results.jsonl"))
+    plain = read_jsonl(os.path.join(a.out, "results_plain.jsonl"))
+    n = len(read_jsonl(os.path.join(a.out, "sample.jsonl")))
+    if len(strict) != n or len(plain) != n:
+        raise ValueError(f"results incomplete: strict {len(strict)}, plain {len(plain)}, sample {n}")
+    p = os.path.join(a.out, "pair_labels.csv")
+    if os.path.exists(p):
+        print("kept existing", p)
+        return
+    sheet, key = pairs.build(strict, plain, pairs.pick_ids(strict, a.paths))
+    write_csv(p, pairs.FIELDS, sheet)
+    dump(key, os.path.join(a.out, "pair_key.json"))
+    print("wrote", p, "(do not open pair_key.json before labeling)")
+
+
+def cmd_pair_score(a):
+    strict = read_jsonl(os.path.join(a.out, "results.jsonl"))
+    plain = read_jsonl(os.path.join(a.out, "results_plain.jsonl"))
+    with open(a.labels, encoding="utf-8-sig", newline="") as f:
+        sheet = list(csv.DictReader(f))
+    with open(os.path.join(a.out, "pair_key.json"), encoding="utf-8") as f:
+        key = json.load(f)
+    out = pairs.score(sheet, key, strict, plain)
+    dump(out, os.path.join(a.out, "pair_scores.json"))
+    print(json.dumps(out, indent=1))
+
+
 def cmd_score(a):
     rows = read_jsonl(os.path.join(a.out, "results.jsonl"))
     with open(a.labels, encoding="utf-8-sig", newline="") as f:
@@ -350,13 +385,17 @@ def main():
     p = sub.add_parser("generate"); p.add_argument("--out", required=True)
     p.add_argument("--split", choices=["dev", "val", "all"], required=True)
     p.add_argument("--revision", default="main")
+    p.add_argument("--prompt", choices=["strict", "plain"], default="strict")
+    p = sub.add_parser("pair-sheet"); p.add_argument("--out", required=True)
+    p.add_argument("--paths", type=int, default=20)
+    p = sub.add_parser("pair-score"); p.add_argument("--out", required=True); p.add_argument("--labels", required=True)
     p = sub.add_parser("gate-sheet"); p.add_argument("--out", required=True)
     p = sub.add_parser("gate"); p.add_argument("--out", required=True); p.add_argument("--labels", required=True)
     p = sub.add_parser("report"); p.add_argument("--out", required=True)
     p = sub.add_parser("score"); p.add_argument("--out", required=True); p.add_argument("--labels", required=True)
     a = ap.parse_args()
     {"prepare": cmd_prepare, "sample": cmd_sample, "generate": cmd_generate, "report": cmd_report,
-     "score": cmd_score, "gate-sheet": cmd_gate_sheet, "gate": cmd_gate}[a.cmd](a)
+     "score": cmd_score, "pair-sheet": cmd_pair_sheet, "pair-score": cmd_pair_score, "gate-sheet": cmd_gate_sheet, "gate": cmd_gate}[a.cmd](a)
 
 
 if __name__ == "__main__":

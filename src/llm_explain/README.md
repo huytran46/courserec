@@ -74,3 +74,15 @@ Positive class = claim not true on the path. Checker positives = `unsupported_cl
 
 ## Tests
 `pytest tests/test_llm_explain_*.py` (numpy needed).
+
+## Control prompt (plain vs strict)
+`prompts.py` is the strict writer ("Use ONLY the facts"). `prompts_plain.py` is the control: same facts, no such
+constraint. Both live in separate files from the gate fingerprint (`core`, `prompts`, `report`, `sample`), so the passed
+gate stays valid. The gate was checked on strict output only; the checker has not been validated on plain output.
+```
+python src/llm_explain/run.py generate   --out $OUT --split all               # strict (needs the gate)
+python src/llm_explain/run.py generate   --out $OUT --split all --prompt plain # -> results_plain.jsonl
+python src/llm_explain/run.py pair-sheet --out $OUT                           # -> pair_labels.csv (20 paths x 2 prompts, blind)
+python src/llm_explain/run.py pair-score --out $OUT --labels <filled pair_labels.csv>
+```
+Label `human_has_unsupported` as in the gate. Do not open `pair_key.json` before labeling. Paths exclude dev and gate-val.
