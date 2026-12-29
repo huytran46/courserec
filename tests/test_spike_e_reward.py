@@ -218,7 +218,7 @@ def test_embeddings_pruning_search_untouched():
     out = subprocess.run(["git", "diff", "--name-only", "--diff-filter=M", "5334bf9", "--", "src/UPGPR/"], cwd=ROOT,
                          capture_output=True, text=True).stdout
     changed = {l.strip() for l in out.splitlines() if l.strip()}
-    allowed = {"src/UPGPR/kg_env.py", "src/UPGPR/train_agent.py"}
+    allowed = {"src/UPGPR/kg_env.py", "src/UPGPR/train_agent.py", "src/UPGPR/actor_critic.py"}
     assert changed <= allowed, changed
     d = subprocess.run(["git", "diff", "5334bf9", "--", "src/UPGPR/kg_env.py"], cwd=ROOT,
                        capture_output=True, text=True).stdout
@@ -228,9 +228,17 @@ def test_embeddings_pruning_search_untouched():
     for fn in ("_get_actions", "_get_state", "binary_train_reward", "batch_action_embeddings"):
         assert fn not in "".join(removed)
     d2 = subprocess.run(["git", "diff", "5334bf9", "--", "src/UPGPR/transe_model.py", "src/UPGPR/train_transe_model.py",
-                         "src/UPGPR/knowledge_graph.py", "src/UPGPR/test_agent.py", "src/UPGPR/actor_critic.py",
+                         "src/UPGPR/knowledge_graph.py", "src/UPGPR/test_agent.py",
                          "src/UPGPR/spike_b_posthoc.py"], cwd=ROOT, capture_output=True, text=True).stdout
     assert d2 == ""
+    # actor_critic.py may differ from the baseline only by the dropout fix (dropout off under model.eval())
+    base = subprocess.run(["git", "show", "5334bf9:src/UPGPR/actor_critic.py"], cwd=ROOT,
+                          capture_output=True, text=True, check=True).stdout
+    for var in ("x", "out"):
+        call = "F.dropout(F.elu(%s), p=0.5" % var
+        base = base.replace(call + ")", call + ", training=self.training)")
+    with open(os.path.join(ROOT, "src/UPGPR/actor_critic.py")) as f:
+        assert f.read() == base
 
 
 def _tiny_cfg(tmp_path, epochs):

@@ -48,9 +48,9 @@ class ActorCritic(nn.Module):
     def original_forward(self, inputs):
         state, act_mask, _ = inputs  # state: [bs, state_dim], act_mask: [bs, act_dim]
         x = self.l1(state)
-        x = F.dropout(F.elu(x), p=0.5)
+        x = F.dropout(F.elu(x), p=0.5, training=self.training)
         out = self.l2(x)
-        x = F.dropout(F.elu(out), p=0.5)
+        x = F.dropout(F.elu(out), p=0.5, training=self.training)
 
         actor_logits = self.actor(x)
         actor_logits[(1 - act_mask).bool()] = -999999.0
@@ -66,9 +66,9 @@ class ActorCritic(nn.Module):
             embeddings,
         ) = inputs  # state: [bs, state_dim], act_mask: [bs, act_dim]
         x = self.l1(state)
-        x = F.dropout(F.elu(x), p=0.5)
+        x = F.dropout(F.elu(x), p=0.5, training=self.training)
         out = self.l2(x)
-        x = F.dropout(F.elu(out), p=0.5)
+        x = F.dropout(F.elu(out), p=0.5, training=self.training)
         actor_logits = self.actor(x)
         actor_logits = (
             actor_logits.detach()
